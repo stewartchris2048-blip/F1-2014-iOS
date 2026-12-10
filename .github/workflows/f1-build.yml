@@ -14,7 +14,7 @@ concurrency:
 jobs:
   build:
     runs-on: xcode-27
-    timeout-minutes: 360
+    timeout-minutes: 30
     env:
       MADEIRA_RUNTIME_REUSE: '1'
     steps:
@@ -139,14 +139,16 @@ jobs:
           path: |
             app/Madeira/libmadeira_rppairing.a
             app/Madeira/legal/LICENSES-rppairing-crates.txt
-      - uses: actions/cache@v4
+      - id: cache-wine-host
+        uses: actions/cache@v4
         if: steps.ipa.outputs.cache-hit != 'true'
         with:
           key: plan19-${{ steps.sdk.outputs.key }}-wine-host-${{ steps.pins.outputs.wine }}-${{ hashFiles('tools/build/build-wine.sh', 'tools/build/setup-llvm-mingw.sh') }}
           path: |
             wine/build-macos
             wine/build-arm64ec
-      - uses: actions/cache@v4
+      - id: cache-dxmt
+        uses: actions/cache@v4
         if: steps.ipa.outputs.cache-hit != 'true'
         with:
           key: plan19-${{ steps.sdk.outputs.graphics }}-dxmt-ios-${{ steps.pins.outputs.dxmt }}-${{ steps.pins.outputs.wine }}-${{ hashFiles('build/dxmt-ios/build.sh', 'build/dxmt-patches/**', 'tools/build/build-dxmt-ios.sh', 'tools/build/build-shader-headers.sh', 'tools/build/build-llvm-ios.sh', 'build/madeira-d3d12/deps.sh', 'madeira-d3d12/src/**', 'madeira-d3d12/tests/native/**', 'madeira-d3d12/third_party/**', 'app/Madeira/d3d12/**') }}
@@ -164,47 +166,143 @@ jobs:
           echo "vulkan_pe=$(python3 tools/build/runtime-components.py key 'vulkan-pe' | sed 's/^key=//')" >> "$GITHUB_OUTPUT"
           echo "kosmickrisp=$(python3 tools/build/runtime-components.py key 'kosmickrisp' | sed 's/^key=//')" >> "$GITHUB_OUTPUT"
       - name: Cache runtime dock
+        id: cache-runtime-dock
         if: steps.ipa.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           key: ${{ steps.runtimekeys.outputs.dock }}
           path: .runtime-cache/dock
       - name: Cache runtime windows
+        id: cache-runtime-windows
         if: steps.ipa.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           key: ${{ steps.runtimekeys.outputs.windows }}
           path: .runtime-cache/windows
       - name: Cache runtime moltenvk
+        id: cache-runtime-moltenvk
         if: steps.ipa.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           key: ${{ steps.runtimekeys.outputs.moltenvk }}
           path: .runtime-cache/moltenvk
       - name: Cache runtime zink
+        id: cache-runtime-zink
         if: steps.ipa.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           key: ${{ steps.runtimekeys.outputs.zink }}
           path: .runtime-cache/zink
       - name: Cache runtime mesa-d3d12
+        id: cache-runtime-mesa-d3d12
         if: steps.ipa.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           key: ${{ steps.runtimekeys.outputs.mesa_d3d12 }}
           path: .runtime-cache/mesa-d3d12
       - name: Cache runtime vulkan-pe
+        id: cache-runtime-vulkan-pe
         if: steps.ipa.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           key: ${{ steps.runtimekeys.outputs.vulkan_pe }}
           path: .runtime-cache/vulkan-pe
       - name: Cache runtime kosmickrisp
+        id: cache-runtime-kosmickrisp
         if: steps.ipa.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           key: ${{ steps.runtimekeys.outputs.kosmickrisp }}
           path: .runtime-cache/kosmickrisp
+      - name: Compile independent 32-bit Windows memory probe
+        timeout-minutes: 5
+        run: |
+          tools/build/setup-llvm-mingw.sh
+          mkdir -p dist/probes
+          cat > "$RUNNER_TEMP/memory-probe.c" <<'EOF'
+          #include <windows.h>
+          #include <stdio.h>
+          #include <string.h>
+          typedef int (__cdecl *probe_fn)(void);
+          int main(void) {
+              unsigned char code[] = {0xb8, 7, 0, 0, 0, 0xc3};
+              DWORD old = 0;
+              int first = -1, second = -1;
+              const char *stage = "VirtualAlloc";
+              void *p = VirtualAlloc(NULL, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+              if (!p) goto done;
+              memcpy(p, code, sizeof(code));
+              stage = "first VirtualProtect";
+              if (!VirtualProtect(p, 4096, PAGE_EXECUTE_READ, &old)) goto done;
+              stage = "first FlushInstructionCache";
+              if (!FlushInstructionCache(GetCurrentProcess(), p, sizeof(code))) goto done;
+              first = ((probe_fn)p)();
+              stage = "second VirtualProtect";
+              if (!VirtualProtect(p, 4096, PAGE_READWRITE, &old)) goto done;
+              code[1] = 19;
+              memcpy(p, code, sizeof(code));
+              stage = "third VirtualProtect";
+              if (!VirtualProtect(p, 4096, PAGE_EXECUTE_READ, &old)) goto done;
+              stage = "second FlushInstructionCache";
+              if (!FlushInstructionCache(GetCurrentProcess(), p, sizeof(code))) goto done;
+              second = ((probe_fn)p)();
+              stage = "complete";
+          done:;
+              DWORD error = GetLastError();
+              if (p) VirtualFree(p, 0, MEM_RELEASE);
+              int pass = first == 7 && second == 19 && strcmp(stage, "complete") == 0;
+              char msg[512];
+              snprintf(msg, sizeof(msg), "%s: stage=%s first=%d second=%d last_error=%lu",
+                       pass ? "PASS" : "FAIL", stage, first, second, (unsigned long)error);
+              FILE *log = fopen("madeira-runtime-probe.txt", "w");
+              if (log) { fprintf(log, "%s\n", msg); fclose(log); }
+              puts(msg);
+              MessageBoxA(NULL, msg, "32-bit memory probe", MB_OK);
+              return pass ? 0 : 1;
+          }
+          EOF
+          toolchains/llvm-mingw-20260421-ucrt-macos-universal/bin/i686-w64-mingw32-clang \
+            -O2 -Wall -Wextra -static "$RUNNER_TEMP/memory-probe.c" -o dist/probes/MemoryProbe32.exe -luser32
+          file dist/probes/MemoryProbe32.exe
+      - name: Upload independent runtime probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: Madeira-32bit-memory-probe
+          path: dist/probes/MemoryProbe32.exe
+          if-no-files-found: error
+      - name: Require exact caches before compiling the IPA
+        shell: bash
+        if: steps.ipa.outputs.cache-hit != 'true'
+        env:
+          HIT_LLVM: ${{ steps.cache-llvm.outputs.cache-hit }}
+          HIT_FEX: ${{ steps.cache-fex.outputs.cache-hit }}
+          HIT_I386: ${{ steps.cache-i386.outputs.cache-hit }}
+          HIT_GNUTLS: ${{ steps.cache-gnutls.outputs.cache-hit }}
+          HIT_FFMPEG: ${{ steps.cache-ffmpeg.outputs.cache-hit }}
+          HIT_FREETYPE: ${{ steps.cache-freetype.outputs.cache-hit }}
+          HIT_RPPAIRING: ${{ steps.cache-rppairing.outputs.cache-hit }}
+          HIT_WINE_HOST: ${{ steps.cache-wine-host.outputs.cache-hit }}
+          HIT_DXMT: ${{ steps.cache-dxmt.outputs.cache-hit }}
+          HIT_RUNTIME_DOCK: ${{ steps.cache-runtime-dock.outputs.cache-hit }}
+          HIT_RUNTIME_WINDOWS: ${{ steps.cache-runtime-windows.outputs.cache-hit }}
+          HIT_RUNTIME_MOLTENVK: ${{ steps.cache-runtime-moltenvk.outputs.cache-hit }}
+          HIT_RUNTIME_ZINK: ${{ steps.cache-runtime-zink.outputs.cache-hit }}
+          HIT_RUNTIME_MESA_D3D12: ${{ steps.cache-runtime-mesa-d3d12.outputs.cache-hit }}
+          HIT_RUNTIME_VULKAN_PE: ${{ steps.cache-runtime-vulkan-pe.outputs.cache-hit }}
+          HIT_RUNTIME_KOSMICKRISP: ${{ steps.cache-runtime-kosmickrisp.outputs.cache-hit }}
+        run: |
+          missing=0
+          while IFS='=' read -r name value; do
+            if [[ "$name" == HIT_* && "$value" != true ]]; then
+              echo "::error::Required cache missing: $name"
+              missing=1
+            fi
+          done < <(env)
+          if [[ "$missing" == 1 ]]; then
+            echo "Fast-build guard: refusing an expensive cold build. The independent probe remains available."
+            exit 1
+          fi
+          echo "All required exact-match caches restored."
       - name: Build LLVM for iOS
         if: steps.ipa.outputs.cache-hit != 'true' && steps.cache-llvm.outputs.cache-hit != 'true'
         run: |
