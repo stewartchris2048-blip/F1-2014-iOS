@@ -193,7 +193,7 @@ final class JITCoordinator: ObservableObject {
 
     private init() {
         method = UserDefaults.standard.string(forKey: "madeiraJITMethod")
-            .flatMap(JITMethod.init(rawValue:)) ?? .automatic
+            .flatMap(JITMethod.init(rawValue:)) ?? .builtIn
     }
 
     var resolvedMethod: JITMethod {
