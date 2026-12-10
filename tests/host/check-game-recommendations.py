@@ -205,7 +205,7 @@ for ident in ('fallout-new-vegas', 'fallout-3'):
 assert presets['f1-2014']['tested'] == presets['standard']['tested']
 assert presets['f1-2014']['switches'] == 'fpsMode: 3, resolution: "960x540", display: "fit"'
 print('PASS: F1 2014 baseline preserves standard runtime flags and sets 540p / 30 FPS')
-print('PASS: seventy-eight lists (twenty-six plus 51 merged Steam titles), two comment lines each, every game list but Dark Souls ends with the four fork defaults and the standard, Fallout and Black Ops II ones have none, no key twice, '
+print('PASS: seventy-nine lists (twenty-seven plus 52 merged Steam titles), two comment lines each, every game list but Dark Souls ends with the four fork defaults and the standard, Fallout and Black Ops II ones have none, no key twice, '
       'every non-env key in the settings catalog, no Social Club DLL lines, no variant DLL switches')
 
 # Red Dead Redemption 2 from Steam: the owner's list of 2026-10-09 (build 463), line for line,
@@ -807,10 +807,11 @@ check(id(steam + #"\GarrysMod"#, 4000) == "garrys-mod" && id(steam + #"\GarrysMo
       "Garry's Mod by App ID and folder (either branch) and by its 64-bit program")
 check(id(steam + #"\P3R"#, 2161700) == "persona-3-reload" && id(steam + #"\P3R\P3R\Binaries\Win64\P3R.exe"#) == "persona-3-reload",
       "Persona 3 Reload by App ID, folder and program")
-check(R.steamTitles.count == 52 && R.all.count == 78, "52 merged titles, 78 lists")
+check(R.steamTitles.count == 52 && R.all.count == 79,
+      "expected 52 merged titles, 79 lists; got \(R.steamTitles.count) merged titles, \(R.all.count) lists")
 check(id(#"C:\Games\Foo\foo.exe"#) == "none" && id(steam + #"\Portal 2"#, 620) == "none", "other games")
 check(id("") == "none" && id("C:\\") == "none", "no path")
-print("PASS: Steam games by App ID or steamapps\\common folder, GTA V Enhanced and RDR2 inside and outside Steam, GoT, GoW, the Horizon games, Rift Apart and the three Crysis Remastered games by their programs, GTA V Legacy outside Steam, the 51 merged Steam titles, others none")
+print("PASS: Steam games by App ID or steamapps\\common folder, GTA V Enhanced and RDR2 inside and outside Steam, GoT, GoW, the Horizon games, Rift Apart and the three Crysis Remastered games by their programs, GTA V Legacy outside Steam, the 52 merged Steam titles, others none")
 
 // The lists themselves.
 check(Set(R.all.map(\.id)).count == R.all.count, "ids are unique")
