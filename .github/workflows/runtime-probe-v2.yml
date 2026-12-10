@@ -1,0 +1,160 @@
+name: Independent Windows runtime probe v2
+on:
+  push:
+    branches: [runtime-probe-v2]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Install 32-bit Windows compiler
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-i686
+      - name: Build standalone DLL and runtime test
+        shell: bash
+        run: |
+          mkdir -p probe
+          cd probe
+          cat > ProbeSupport.c <<'EOF'
+          #include <windows.h>
+          static DWORD tls = TLS_OUT_OF_INDEXES;
+          static volatile LONG attaches;
+          BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {
+              (void)instance; (void)reserved;
+              if (reason == DLL_PROCESS_ATTACH) {
+                  tls = TlsAlloc();
+                  if (tls == TLS_OUT_OF_INDEXES) return FALSE;
+                  if (!TlsSetValue(tls, (void *)(ULONG_PTR)17)) {
+                      TlsFree(tls); tls = TLS_OUT_OF_INDEXES; return FALSE;
+                  }
+              } else if (reason == DLL_THREAD_ATTACH) {
+                  InterlockedIncrement(&attaches);
+                  TlsSetValue(tls, (void *)(ULONG_PTR)29);
+              } else if (reason == DLL_PROCESS_DETACH && tls != TLS_OUT_OF_INDEXES) {
+                  TlsFree(tls);
+              }
+              return TRUE;
+          }
+          __declspec(dllexport) int __cdecl ProbeTLS(void) {
+              return (int)(ULONG_PTR)TlsGetValue(tls);
+          }
+          __declspec(dllexport) int __cdecl ProbeAttaches(void) {
+              return (int)InterlockedCompareExchange(&attaches, 0, 0);
+          }
+          EOF
+          cat > RuntimeProbe32.c <<'EOF'
+          #include <windows.h>
+          #include <stdio.h>
+          #include <string.h>
+          #include <wchar.h>
+          typedef int (__cdecl *getter)(void);
+          static getter get_tls;
+          static char report[2048];
+          static int count, failed;
+          static FILE *progress;
+          static void record(const char *name, int pass, DWORD err) {
+              size_t n = strlen(report);
+              snprintf(report+n, sizeof(report)-n, "%s %s (error=%lu)\r\n",
+                       pass ? "PASS" : "FAIL", name, (unsigned long)err);
+              count++; if (!pass) failed++;
+              puts(report+n);
+              if (progress) { fputs(report+n, progress); fflush(progress); }
+          }
+          static DWORD WINAPI worker(LPVOID unused) {
+              (void)unused; return get_tls ? (DWORD)get_tls() : 0;
+          }
+          static int disk_test(void) {
+              WCHAR dir[MAX_PATH], a[MAX_PATH], b[MAX_PATH];
+              DWORD n = GetTempPathW(MAX_PATH, dir), bytes = 0, err = 0;
+              HANDLE h = INVALID_HANDLE_VALUE;
+              int ok = 0, have_a = 0, have_b = 0;
+              const char data[] = "runtime-save-probe-v2";
+              char copy[sizeof(data)] = {0};
+              if (!n || n >= MAX_PATH) goto done;
+              if (!GetTempFileNameW(dir, L"MDP", 0, a)) goto done;
+              have_a = 1;
+              h = CreateFileW(a, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+              if (h == INVALID_HANDLE_VALUE) goto done;
+              if (!WriteFile(h, data, sizeof(data), &bytes, NULL) || bytes != sizeof(data)) goto done;
+              if (!FlushFileBuffers(h)) goto done;
+              if (!CloseHandle(h)) { h = INVALID_HANDLE_VALUE; goto done; }
+              h = INVALID_HANDLE_VALUE;
+              if (!GetTempFileNameW(dir, L"MDQ", 0, b)) goto done;
+              have_b = 1;
+              if (!MoveFileExW(a, b, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) goto done;
+              have_a = 0;
+              h = CreateFileW(b, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+              if (h == INVALID_HANDLE_VALUE) goto done;
+              if (!ReadFile(h, copy, sizeof(copy), &bytes, NULL) || bytes != sizeof(copy) ||
+                  memcmp(copy, data, sizeof(data))) goto done;
+              ok = 1;
+          done:
+              err = ok ? 0 : GetLastError();
+              if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+              if (have_a) DeleteFileW(a);
+              if (have_b) DeleteFileW(b);
+              record("temporary save write/flush/rename/read", ok, err);
+              return ok;
+          }
+          int main(void) {
+              progress = fopen("runtime-probe-v2-result.txt", "w");
+              HMODULE m = LoadLibraryW(L".\\ProbeSupport.dll");
+              DWORD err = m ? 0 : GetLastError();
+              record("32-bit DLL load and process attach", m != NULL, err);
+              if (m) {
+                  get_tls = (getter)(void *)GetProcAddress(m, "ProbeTLS");
+                  getter get_attaches = (getter)(void *)GetProcAddress(m, "ProbeAttaches");
+                  int ok = get_tls && get_attaches && get_tls() == 17;
+                  record("DLL exports and process TLS", ok, ok ? 0 : GetLastError());
+                  if (get_tls && get_attaches) {
+                      HANDLE t = CreateThread(NULL, 0, worker, NULL, 0, NULL);
+                      DWORD result = 0, wait = WAIT_FAILED;
+                      if (t) {
+                          wait = WaitForSingleObject(t, 5000);
+                          if (wait == WAIT_OBJECT_0) GetExitCodeThread(t, &result);
+                          CloseHandle(t);
+                      }
+                      ok = t && wait == WAIT_OBJECT_0 && result == 29 &&
+                           get_attaches() >= 1 && get_tls() == 17;
+                      record("worker thread, DLL thread attach and TLS isolation", ok, ok ? 0 : GetLastError());
+                      if (t && wait != WAIT_OBJECT_0) {
+                          if (progress) fclose(progress);
+                          MessageBoxA(NULL, report, "Runtime probe v2: worker timed out", MB_OK);
+                          ExitProcess(1);
+                      }
+                  }
+                  ok = FreeLibrary(m);
+                  record("DLL unload", ok, ok ? 0 : GetLastError());
+              }
+              disk_test();
+              HANDLE e = CreateEventW(NULL, FALSE, FALSE, NULL);
+              int ok = e && WaitForSingleObject(e, 0) == WAIT_TIMEOUT &&
+                       SetEvent(e) && WaitForSingleObject(e, 1000) == WAIT_OBJECT_0 &&
+                       WaitForSingleObject(e, 0) == WAIT_TIMEOUT;
+              record("event synchronization", ok, ok ? 0 : GetLastError());
+              if (e) CloseHandle(e);
+              char title[100];
+              snprintf(title, sizeof(title), "Runtime probe v2: %d/%d passed", count-failed, count);
+              if (progress) fclose(progress);
+              MessageBoxA(NULL, report, title, MB_OK);
+              return failed ? 1 : 0;
+          }
+          EOF
+          i686-w64-mingw32-gcc -O2 -Wall -Wextra -shared -static-libgcc ProbeSupport.c -o ProbeSupport.dll
+          i686-w64-mingw32-gcc -O2 -Wall -Wextra -static-libgcc RuntimeProbe32.c -o RuntimeProbe32.exe -luser32
+          file RuntimeProbe32.exe ProbeSupport.dll
+          i686-w64-mingw32-objdump -p ProbeSupport.dll | grep -E 'ProbeTLS|ProbeAttaches'
+          printf '%s\n' 'Keep both files in the same folder. Import that folder and launch RuntimeProbe32.exe. Screenshot the result dialog.' > README.txt
+      - name: Upload independent diagnostic
+        uses: actions/upload-artifact@v4
+        with:
+          name: Madeira-runtime-probe-v2
+          path: |
+            probe/RuntimeProbe32.exe
+            probe/ProbeSupport.dll
+            probe/README.txt
+          if-no-files-found: error
