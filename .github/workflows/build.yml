@@ -173,8 +173,21 @@ jobs:
       key: ${{ steps.key.outputs.key }}
     steps:
       - uses: actions/checkout@v4
+      # This producer may run on a different hosted image. Its cache and
+      # artifact already use its own SDK fingerprint; the app only accepts
+      # matching keys and rebuilds these DLLs locally on a miss.
       - id: sdk
+        env:
+          MADEIRA_PLANNED_SDK: ''
         run: bash tools/build/ci-input-key.sh
+      - name: Report i386 SDK selection
+        env:
+          ACTUAL_SDK: ${{ steps.sdk.outputs.key }}
+        run: |
+          if [[ "$ACTUAL_SDK" != "$MADEIRA_PLANNED_SDK" ]]; then
+            echo "::notice::i386 runner SDK differs from plan; building under its own key. App will rebuild if needed."
+          fi
+          echo "i386 actual SDK: $ACTUAL_SDK; planned SDK: $MADEIRA_PLANNED_SDK"
       - id: key
         run: echo "key=i386-windows-$(git rev-parse HEAD:wine)-$(git rev-parse HEAD:dxmt)-${{ hashFiles('build/wine-i386/**', 'build/dxmt-patches/**', 'tools/build/setup-llvm-mingw.sh', 'tools/build/build-shader-headers.sh') }}" >> "$GITHUB_OUTPUT"
       - id: cache
