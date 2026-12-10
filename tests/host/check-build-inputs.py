@@ -19,6 +19,13 @@ assert workflow.count('key: plan19-${{ steps.sdk.outputs.key }}-${{ needs.') == 
 script = (root / 'tools/build/ci-input-key.sh').read_text()
 assert workflow.count('run: bash tools/build/ci-input-key.sh') == 7
 assert workflow.count('MADEIRA_PLANNED_SDK: ${{ needs.plan.outputs.sdk }}') == 6
+# A mixed hosted runner fleet must not force independent i386 output into
+# another SDK's cache. Only that producer opts out of the planned-key check.
+i386_workflow = workflow.split('\n  i386:\n', 1)[1].split('\n  runtime:\n', 1)[0]
+assert "      - id: sdk\n        env:\n          MADEIRA_PLANNED_SDK: ''\n        run: bash tools/build/ci-input-key.sh" in i386_workflow
+assert workflow.count("MADEIRA_PLANNED_SDK: ''") == 1
+assert 'key: plan19-${{ steps.sdk.outputs.key }}-${{ steps.key.outputs.key }}' in i386_workflow
+assert 'name: native-i386-${{ steps.sdk.outputs.key }}' in i386_workflow
 assert "'.github/workflows/build.yml')" not in workflow, 'workflow-only edits must not rebuild LLVM/FEX'
 assert 'toolchains/llvm-ios-build/.madeira-cache.sha256' in workflow
 assert 'toolchains/gnutls-ios' in workflow and 'build/gnutls-ios/obj/*.done' in workflow
@@ -138,6 +145,7 @@ with tempfile.TemporaryDirectory(prefix='madeira-build-inputs-') as folder:
     ipa.write_bytes(b'damaged ZIP')
     assert not valid_ipa(), 'a corrupt completed IPA must not be reused'
 app_workflow = workflow.split('\n  app:\n', 1)[1]
+assert '      - id: cache-i386\n        uses: actions/cache@v4' in app_workflow, 'save DLLs rebuilt for the app SDK'
 assert 'fail-on-cache-miss: true' not in app_workflow, 'native cache transfer must allow a rebuild'
 fallback = re.search(r'      - name: Rebuild missing 32-bit DLLs\n'
                      r"        if: steps.cache-i386.outputs.cache-hit != 'true' && steps.transfer-i386.outcome != 'success'\n"
