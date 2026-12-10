@@ -1098,6 +1098,18 @@ enum GameRecommendations {
     /// that reserves, releases and reserves again inside the same range never gets it
     /// back: Madeira Dock spun on "Loading Steam" before Thumper. The game lists that
     /// were tested with those defaults keep them. No switches.
+    // F1 2014: preserve the standard runtime settings that reached a full race.
+    // Lower the virtual monitor resolution and cap at 30; these are initial
+    // targets, not a verified performance improvement. Keep save behavior intact.
+    static let f12014 = GameRecommendation(
+        id: "f1-2014", title: "F1 2014", version: 1,
+        config: """
+        # Madeira's F1 2014 baseline for this fork.
+        # Reset to Recommended restores this profile.
+        env.MADEIRA_EC_HOOK_TRACE = 0
+        """,
+        fpsMode: 3, resolution: "960x540", display: "fit")
+
     static let standard = GameRecommendation(
         id: "standard", title: "games without a list of their own", version: 3,
         config: """
@@ -1239,7 +1251,7 @@ enum GameRecommendations {
     static let all = [rdr2Steam, rdr2Other, gta5EnhancedSteam, gta5EnhancedOther, gta5LegacySteam, gta5LegacyOther, gta4Steam,
                       ghostOfTsushima, godOfWar, horizonZeroDawn, horizonForbiddenWest, ratchetClankRiftApart, crysisRemastered,
                       crysis2Remastered, crysis3Remastered, rockstarLauncher, rockstarLauncherSetup, steamBigPicture,
-                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, borderlands2, standard]
+                      darkSoulsRemastered, darkSoulsIII, falloutNewVegas, fallout3, blackOps1, blackOps2, borderlands2, f12014, standard]
         + steamTitles.map(\.list)
 
     // MARK: Recognising a game
@@ -1275,6 +1287,7 @@ enum GameRecommendations {
             // A library Steam game: its App ID, or its install folder right under
             // steamapps\common (not a batch file inside it).
             let installFolder = last == steamFolder ? steamFolder : nil
+            if installFolder == "f1 2014" { return f12014 }
             if steamAppID == rdr2AppID || installFolder == "red dead redemption 2" { return rdr2Steam }
             if steamAppID == gta5EnhancedAppID || installFolder == "grand theft auto v enhanced" { return gta5EnhancedSteam }
             if steamAppID == gta5LegacyAppID || installFolder == "grand theft auto v" { return gta5LegacySteam }
@@ -1308,6 +1321,8 @@ enum GameRecommendations {
         // redistributable inside a game's folder gets nothing.
         let inSteam = steamAppID != nil || steamFolder != nil
         switch last {
+        case "f1_2014.exe":
+            return f12014
         case "playgtav.exe", "gta5_enhanced.exe":
             // GTA V Enhanced (the legacy edition has PlayGTAV.exe too, beside GTA5.exe):
             // inside a Steam library the Steam copy, anywhere else the list for outside Steam.
